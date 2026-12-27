@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wrench Before Wreck</title>
+<style>
+  :root { --bg:#0f1419; --card:#1a222c; --line:#2b3644; --text:#e6edf3; --mute:#8b98a8;
+          --accent:#3fb6ff; --bad:#ff5d5d; --ok:#3ecf8e; --warn:#ffb020; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:1100px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { margin:0; font-size:28px; } h1 span { color:var(--accent); }
+  .sub { color:var(--mute); margin:4px 0 20px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; margin-bottom:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card b { display:block; font-size:30px; } .card small { color:var(--mute); }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .panel h2 { margin:0 0 4px; font-size:18px; } .panel p { margin:0 0 12px; color:var(--mute); }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:16px; } @media (max-width:800px){ .row{grid-template-columns:1fr;} }
+  button { background:var(--accent); color:#04121c; border:0; border-radius:8px; padding:8px 14px; font-weight:600; cursor:pointer; }
+  button.alt { background:#2b3644; color:var(--text); } button.on { background:var(--warn); color:#201500; }
+  .bar { display:flex; gap:8px; align-items:center; margin-bottom:12px; flex-wrap:wrap; }
+  table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); }
+  th { color:var(--mute); font-weight:500; } .scroll { max-height:380px; overflow:auto; }
+  .meter { background:#0c1117; border-radius:4px; height:8px; width:90px; display:inline-block; vertical-align:middle; }
+  .meter i { display:block; height:100%; border-radius:4px; background:var(--accent); }
+  .broke { color:var(--bad); font-weight:700; } .fine { color:var(--ok); }
+  svg { width:100%; height:auto; background:#0c1117; border-radius:8px; }
+  .tip { color:var(--mute); font-size:13px; min-height:20px; margin-top:6px; }
+  footer { color:var(--mute); font-size:13px; margin-top:20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Wrench <span>Before</span> Wreck</h1>
+  <p class="sub">KM-Wächter's 80% rule tells you <i>which</i> cars are due. The risk score tells you <i>which to fix first</i>.
+     (Fictional fleet of 120 cars &middot; real rule &amp; real analysis code.)</p>
+
+  <div class="cards" id="cards"></div>
+
+  <div class="panel">
+    <div class="bar">
+      <button id="reveal">Reveal what really happened</button>
+      <span class="tip" id="revealTip">Cars are shown before we know the outcome. Click to reveal which ones broke down.</span>
+    </div>
+    <svg id="plot" viewBox="0 0 800 340"></svg>
+    <div class="tip" id="tip">Hover a dot for details. Right of the dashed line = flagged by the 80% rule.</div>
+  </div>
+
+  <div class="row">
+    <div class="panel">
+      <h2>Fix these first</h2>
+      <p id="flagNote"></p>
+      <div class="bar">
+        <button id="byRisk">Order by risk</button>
+        <button id="byWear" class="alt">Order by wear (rule only)</button>
+      </div>
+      <div class="scroll"><table id="flagTable"></table></div>
+    </div>
+    <div class="panel">
+      <h2>Watch list: below the line, still risky</h2>
+      <p id="watchNote"></p>
+      <div class="scroll"><table id="watchTable"></table></div>
+    </div>
+  </div>
+
+  <footer>Data: fleet_history.csv &middot; Rule: km_wachter.needs_service (15,000 km interval, 80% threshold) &middot;
+     Risk: analyze.risk_scores (km since service, daily km, load factor).</footer>
+</main>
+
+<script>
+let DATA, revealed = false, order = "risk";
+const $ = id => document.getElementById(id);
+const fmt = n => n.toLocaleString("en-US");
+
+fetch("/api/fleet").then(r => r.json()).then(d => { DATA = d; render(); });
+
+function outcome(c) {
+  return revealed ? (c.broke_down ? '<span class="broke">broke down</span>' : '<span class="fine">ok</span>') : "?";
+}
+
+function render() {
+  const s = DATA.summary;
+  $("cards").innerHTML = [
+    [s.rule_flagged, "cars flagged by the 80% rule"],
+    [`${s.top10_broke} of 10`, "of the 10 riskiest flagged cars really broke down"],
+    [`${s.bottom10_broke} of 10`, "of the 10 least risky flagged cars broke down"],
+    [`+${s.watch_caught} of ${s.watch}`, `extra breakdowns caught by a ${s.watch}-car watch list`],
+  ].map(([n, t]) => `<div class="card"><b>${n}</b><small>${t}</small></div>`).join("");
+  $("flagNote").textContent = `The rule flags ${s.rule_flagged} cars. Ordered by risk, the top 10 hold ${s.top10_broke} real breakdowns.`;
+  $("watchNote").textContent = `${s.watch} cars the rule has not flagged yet, with risk of ${s.watch_risk} or more.`;
+  drawPlot(); drawTables();
+}
+
+function drawPlot() {
+  const W = 800, H = 340, L = 50, R = 20, T = 15, B = 40;
+  const maxWear = 115, x = w => L + w / maxWear * (W - L - R), y = r => H - B - r / 100 * (H - T - B);
+  let g = "";
+  for (let r = 0; r <= 100; r += 25) g += `<line x1="${L}" x2="${W - R}" y1="${y(r)}" y2="${y(r)}" stroke="#2b3644"/><text x="${L - 8}" y="${y(r) + 4}" fill="#8b98a8" font-size="11" text-anchor="end">${r}</text>`;
+  for (let w = 0; w <= 100; w += 20) g += `<text x="${x(w)}" y="${H - B + 16}" fill="#8b98a8" font-size="11" text-anchor="middle">${w}%</text>`;
+  g += `<line x1="${x(80)}" x2="${x(80)}" y1="${T}" y2="${H - B}" stroke="#ffb020" stroke-dasharray="5 4"/>`;
+  g += `<text x="${x(80) + 6}" y="${T + 12}" fill="#ffb020" font-size="12">80% rule</text>`;
+  g += `<text x="${(L + W - R) / 2}" y="${H - 6}" fill="#8b98a8" font-size="12" text-anchor="middle">wear since last service</text>`;
+  g += `<text x="14" y="${(T + H - B) / 2}" fill="#8b98a8" font-size="12" transform="rotate(-90 14 ${(T + H - B) / 2})" text-anchor="middle">breakdown risk</text>`;
+  DATA.cars.forEach((c, i) => {
+    const col = revealed ? (c.broke_down ? "#ff5d5d" : "#3ecf8e") : (c.watch ? "#ffb020" : "#3fb6ff");
+    const ring = c.watch ? ' stroke="#ffb020" stroke-width="2"' : "";
+    g += `<circle data-i="${i}" cx="${x(c.wear)}" cy="${y(c.risk)}" r="${revealed && c.broke_down ? 6 : 4.5}" fill="${col}" fill-opacity=".85"${ring}/>`;
+  });
+  $("plot").innerHTML = g;
+}
+
+function row(c) {
+  return `<tr><td>${c.id}</td><td>${c.wear}%</td>
+    <td><span class="meter"><i style="width:${c.risk}%"></i></span> ${c.risk}</td><td>${outcome(c)}</td></tr>`;
+}
+const head = "<tr><th>Car</th><th>Wear</th><th>Risk</th><th>Outcome</th></tr>";
+
+function drawTables() {
+  let flagged = DATA.cars.filter(c => c.rule_flagged);
+  if (order === "wear") flagged = flagged.slice().sort((a, b) => b.wear - a.wear);
+  $("flagTable").innerHTML = head + flagged.map(row).join("");
+  $("watchTable").innerHTML = head + DATA.cars.filter(c => c.watch).map(row).join("");
+}
+
+$("reveal").onclick = () => {
+  revealed = !revealed;
+  $("reveal").classList.toggle("on", revealed);
+  $("reveal").textContent = revealed ? "Hide outcomes" : "Reveal what really happened";
+  $("revealTip").textContent = revealed ? "Red = broke down, green = did not. Look at the top of the flagged list."
+                                        : "Cars are shown before we know the outcome. Click to reveal which ones broke down.";
+  drawPlot(); drawTables();
+};
+$("byRisk").onclick = () => { order = "risk"; $("byRisk").className = ""; $("byWear").className = "alt"; drawTables(); };
+$("byWear").onclick = () => { order = "wear"; $("byWear").className = ""; $("byRisk").className = "alt"; drawTables(); };
+
+$("plot").addEventListener("mouseover", e => {
+  const i = e.target.dataset && e.target.dataset.i;
+  if (i === undefined) return;
+  const c = DATA.cars[i];
+  $("tip").textContent = `${c.id}: ${fmt(c.km_since_service)} km since service (${c.wear}% wear), ${c.avg_daily_km} km/day, load ${c.load_factor}, risk ${c.risk}` +
+    (c.rule_flagged ? " - flagged by rule" : c.watch ? " - on watch list" : "") + (revealed ? (c.broke_down ? " - BROKE DOWN" : " - did not break down") : "");
+});
+</script>
+</body>
+</html>

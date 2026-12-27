@@ -28,16 +28,28 @@ def risk_scores(df: pd.DataFrame) -> pd.Series:
     return (ranks * weights).sum(axis=1) / weights.sum() * 100
 
 
-df = pd.read_csv("fleet_history.csv")
+def load_scored(path: str = "fleet_history.csv") -> pd.DataFrame:
+    """Load the fleet history and add a 'risk' column (0-100)."""
+    df = pd.read_csv(path)
+    df["risk"] = risk_scores(df).round(1)
+    return df
 
-print("Broken down vs. not (mean per column, correlation with breakdown):")
-print(compare_groups(df).round(3))
 
-df["risk"] = risk_scores(df).round(1)
-print("\nCars ranked by risk, highest first:")
-print(df.sort_values("risk", ascending=False)[["car_id", "risk", *FACTORS, "broke_down"]]
-      .to_string(index=False))
+def main() -> None:
+    """Print the group comparison and the cars ranked by risk."""
+    df = load_scored()
 
-top = df.nlargest(30, "risk")
-print(f"\nOf the 30 highest-risk cars, {top['broke_down'].sum()} actually broke down "
-      f"(fleet base rate: {df['broke_down'].mean():.0%}).")
+    print("Broken down vs. not (mean per column, correlation with breakdown):")
+    print(compare_groups(df).round(3))
+
+    print("\nCars ranked by risk, highest first:")
+    print(df.sort_values("risk", ascending=False)[["car_id", "risk", *FACTORS, "broke_down"]]
+          .to_string(index=False))
+
+    top = df.nlargest(30, "risk")
+    print(f"\nOf the 30 highest-risk cars, {top['broke_down'].sum()} actually broke down "
+          f"(fleet base rate: {df['broke_down'].mean():.0%}).")
+
+
+if __name__ == "__main__":
+    main()
